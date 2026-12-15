@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access to health facilities in Nairobi County</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: #14303a; }
+  header { padding: 10px 16px; background: #08415c; color: #fff; }
+  h1 { margin: 0; font-size: 18px; }
+  header p { margin: 2px 0 0; }
+  #map { flex: 1; min-height: 0; }
+  .legend { background: #fff; padding: 8px 12px; border-radius: 4px; box-shadow: 0 1px 5px #0005; }
+  .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; }
+  #error { display: none; padding: 8px 16px; background: #ffe3e0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Access to health facilities in Nairobi County</h1>
+  <p>Road-network travel-time zones at 5, 10, 20 and 30 minutes</p>
+</header>
+<div id="error"></div>
+<div id="map"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// Paste your Mapbox public token (starts with pk.) between the quotes
+const MAPBOX_TOKEN = "pk.";
+
+const map = L.map("map", { preferCanvas: true }).setView([-1.29, 36.85], 11);
+L.control.scale().addTo(map);
+
+if (MAPBOX_TOKEN) {
+  L.tileLayer("https://api.mapbox.com/styles/v1/mapbox/light-v11/tiles/{z}/{x}/{y}?access_token=" + MAPBOX_TOKEN, {
+    tileSize: 512, zoomOffset: -1,
+    attribution: "© Mapbox © OpenStreetMap"
+  }).addTo(map);
+} else {
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "© OpenStreetMap contributors"
+  }).addTo(map);
+}
+
+const COLOURS = { 5: "#08415c", 10: "#1f7a8c", 20: "#6fb7b1", 30: "#cfe8c9" };
+const colour = f => COLOURS[Math.round(f.properties.ToBreak)] || "#999";
+const clean = v => String(v ?? "Not recorded").replace(/[&<>"]/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+const load = name => fetch(`data/${name}.geojson`).then(r => {
+  if (!r.ok) throw new Error(`data/${name}.geojson was not found`);
+  return r.json();
+});
+
+Promise.all(["county", "service_areas", "routes", "facilities"].map(load))
+.then(([countyData, zoneData, routeData, facilityData]) => {
+  const county = L.geoJSON(countyData, {
+    interactive: false,
+    style: { color: "#14303a", weight: 2, fill: false }
+  }).addTo(map);
+
+  // Largest zone first, so smaller zones sit on top
+  zoneData.features.sort((a, b) => b.properties.ToBreak - a.properties.ToBreak);
+  const zones = L.geoJSON(zoneData, {
+    style: f => ({ color: colour(f), weight: 1, fillColor: colour(f), fillOpacity: 0.6 }),
+    onEachFeature: (f, layer) => layer.bindPopup(
+      `<b>${f.properties.FromBreak} to ${f.properties.ToBreak} minutes</b>`)
+  }).addTo(map);
+
+  const routes = L.geoJSON(routeData, {
+    style: { color: "#d1495b", weight: 2 },
+    onEachFeature: (f, layer) => {
+      const p = f.properties;
+      layer.bindPopup(`<b>Closest-facility route</b><br>${(+p.Total_Minutes).toFixed(1)} min, ${(+p.Total_Kilometers).toFixed(1)} km`);
+    }
+  });
+
+  const facilities = L.geoJSON(facilityData, {
+    pointToLayer: (f, latlng) => L.circleMarker(latlng,
+      { radius: 4, color: "#fff", weight: 1, fillColor: "#b5179e", fillOpacity: 1 }),
+    onEachFeature: (f, layer) => {
+      const p = f.properties;
+      layer.bindPopup(`<b>${clean(p.Facility_N)}</b><br>Type: ${clean(p.Type)}<br>Owner: ${clean(p.Owner)}<br>Sub-county: ${clean(p.Sub_County)}`);
+    }
+  }).addTo(map);
+
+  L.control.layers(null, {
+    "Travel-time zones": zones,
+    "Health facilities": facilities,
+    "Closest-facility routes": routes,
+    "County boundary": county
+  }, { collapsed: window.innerWidth < 700 }).addTo(map);
+
+  // Keep points and routes above the zones after layers are toggled
+  map.on("overlayadd", () => [zones, routes, facilities].forEach(g => {
+    if (map.hasLayer(g)) g.eachLayer(l => l.bringToFront());
+  }));
+
+  const legend = L.control({ position: "bottomright" });
+  legend.onAdd = () => {
+    const div = L.DomUtil.create("div", "legend");
+    div.innerHTML = "<b>Travel time</b><br>" + zoneData.features.slice().reverse().map(f =>
+      `<i style="background:${colour(f)}"></i>${f.properties.FromBreak} to ${f.properties.ToBreak} min`).join("<br>");
+    return div;
+  };
+  legend.addTo(map);
+
+  map.fitBounds(county.getBounds());
+})
+.catch(err => {
+  const box = document.getElementById("error");
+  box.textContent = `The map data did not load: ${err.message}. Check the data folder and open the page through a web server.`;
+  box.style.display = "block";
+});
+</script>
+</body>
+</html>
